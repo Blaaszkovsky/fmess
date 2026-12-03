@@ -59,7 +59,7 @@ Download the build for your system from the
 | macOS 12+, Apple silicon (M1 and later) | [fMess-mac-apple-silicon.dmg](https://github.com/toanbku/fmess/releases/latest/download/fMess-mac-apple-silicon.dmg) |
 | macOS 12+, Intel | [fMess-mac-intel.dmg](https://github.com/toanbku/fmess/releases/latest/download/fMess-mac-intel.dmg) |
 | Windows 10 and 11 | [fMess-windows-setup.exe](https://github.com/toanbku/fmess/releases/latest/download/fMess-windows-setup.exe) · portable, no installing: [fMess-windows-portable.exe](https://github.com/toanbku/fmess/releases/latest/download/fMess-windows-portable.exe) |
-| Linux | [AppImage](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux.AppImage) · [.deb](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux.deb) · [.rpm](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux.rpm) |
+| Linux | [AppImage](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux.AppImage) · [.deb](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux.deb) · [.rpm](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux.rpm) · ARM64: [AppImage](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux-arm64.AppImage) · [.deb](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux-arm64.deb) · [.rpm](https://github.com/toanbku/fmess/releases/latest/download/fMess-linux-arm64.rpm) |
 
 On a Mac you can also use Homebrew: `brew install --cask toanbku/tap/fmess`.
 
