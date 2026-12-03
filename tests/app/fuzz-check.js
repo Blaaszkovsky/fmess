@@ -77,7 +77,7 @@ const violate = async (rule, detail) => {
   window.__fmessSnapshotRequest = `${OUT}/violation-${state.step}.png`;
   for (let i = 0; i < 50 && !window.__fmessSnapshotDone; i++) await sleep(100);
 };
-// A known bug, counted once, not a failure (#72).
+// A known bug, counted once, not a failure.
 const known = (what) => state.known.includes(what) || state.known.push(what);
 
 // Never let the webview's own context menu open: an NSMenu blocks the app
@@ -235,8 +235,7 @@ const ACTIONS = {
     await input([{ key: 'Escape' }]);
     await sleep(1200);
     if (viewerOpen()) {
-      if (withText) known('#72: Escape leaves the viewer open while the message box has text');
-      else await violate('Escape closes the viewer', 'still open');
+      await violate('Escape closes the viewer', 'still open');
       await closeViewer();
     }
     return withText ? 'viewer, box with text' : 'viewer';
