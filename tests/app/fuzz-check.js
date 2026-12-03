@@ -55,9 +55,11 @@ const whitelisted = () => Boolean(CONFIG.sendTo?.[openThread()]);
 const viewerOpen = () => document.documentElement.hasAttribute('data-fmess-media');
 const replying = () => Boolean(document.querySelector('[data-fmess-ui="reply-text"]'));
 // Message text, not in a link (dragging a link drags it, it selects nothing).
+// A message that is a URL has its link inside the text, not around it.
+const LINK = 'a[href], [role="link"]';
 const messageTexts = () =>
   [...document.querySelectorAll('[role="main"] [role="log"] [data-message-id] [dir="auto"]')].filter((el) => {
-    if (el.closest('a[href]')) return false;
+    if (el.closest(LINK) || el.querySelector(LINK)) return false;
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.top > 120 && box.bottom < innerHeight - 120 && el.textContent.trim().length >= 3;
   });
