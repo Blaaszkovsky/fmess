@@ -8,11 +8,17 @@
   // client-side write API for pinning. fMess fills cr:34927 with Messenger's
   // own MWThreadListItem rows, live-merging server-synced mobile pins with
   // per-account local overrides persisted in settings.json.
+  let applyPinnedSettings = () => {};
+  let wrapPinnedThreadListFactory = (factory) => factory;
+
+  if (showPinnedChats && !window.opener) {
   const PINNED_SECTION_SLOT = 'cr:34927';
   const PINNED_UTILS_MODULE = 'MWLSPinnedThreadUtils';
   const INBOX_ENTRY_POINT = 'inboxThreadList';
   const PINNED_TAG_BIT = 16384n;
   const MAX_PINNED_CHATS = 50;
+  const MAX_SERVER_PIN_SCAN = 250;
+  const MAX_SYNC_ATTEMPTS = 4;
   const THREAD_ID_RE = /^\d{1,32}$/;
 
   const emptyAccountPins = () => ({ pinned: [], hidden: [], order: [] });
@@ -38,20 +44,9 @@
     const order = sanitizePinIds(raw.order, MAX_PINNED_CHATS * 2).filter((id) => !hiddenSet.has(id));
     return { pinned, hidden, order };
   };
-  const normalizePinnedMap = (raw) => {
-    const out = {};
-    if (!raw || typeof raw !== 'object') return out;
-    for (const [account, value] of Object.entries(raw)) {
-      if (!THREAD_ID_RE.test(account) || account === '0') continue;
-      const normalized = normalizeAccountPins(value);
-      if (normalized.pinned.length || normalized.hidden.length || normalized.order.length) {
-        out[account] = normalized;
-      }
-    }
-    return out;
-  };
 
-  let pinnedByAccount = normalizePinnedMap(settings.pinnedChats);
+  let localPins = emptyAccountPins();
+  let localPinsDirty = false;
   let activePinnedAccount = null;
   let serverPinnedThreads = []; // [{ id, lastActivity }] sorted desc by lastActivity
   let pinnedSnapshot = []; // [{ id, source: 'synced' | 'local' }]
@@ -63,9 +58,6 @@
     const id = currentUserId();
     return id && THREAD_ID_RE.test(String(id)) && String(id) !== '0' ? String(id) : null;
   };
-
-  const getAccountPins = (account = activePinnedAccount ?? currentPinnedAccount()) =>
-    (account && pinnedByAccount[account]) || emptyAccountPins();
 
   const computeEffectivePins = (serverList, local) => {
     const hiddenSet = new Set(local.hidden);
@@ -104,7 +96,7 @@
 
   const recomputePinnedSnapshot = (forceEmit = false) => {
     activePinnedAccount = currentPinnedAccount();
-    const next = activePinnedAccount ? computeEffectivePins(serverPinnedThreads, getAccountPins(activePinnedAccount)) : [];
+    const next = activePinnedAccount ? computeEffectivePins(serverPinnedThreads, localPins) : [];
     const same =
       !forceEmit &&
       next.length === pinnedSnapshot.length &&
@@ -118,29 +110,37 @@
   const pinnedStore = {
     subscribe(listener) {
       pinnedListeners.add(listener);
+      if (currentPinnedAccount() !== activePinnedAccount) {
+        Promise.resolve().then(() => recomputePinnedSnapshot());
+      }
       return () => pinnedListeners.delete(listener);
     },
     getSnapshot: () => pinnedSnapshot,
     getIds: () => pinnedIdSet,
   };
 
-  const persistAccountPins = (account, next) => {
+  const loadLocalPins = async () => {
+    try {
+      const loaded = await invoke('get_pinned_chats');
+      if (localPinsDirty) return;
+      localPins = normalizeAccountPins(loaded);
+      recomputePinnedSnapshot();
+    } catch {}
+  };
+
+  const persistLocalPins = (next) => {
     const clean = normalizeAccountPins(next);
-    if (clean.pinned.length || clean.hidden.length || clean.order.length) {
-      pinnedByAccount[account] = clean;
-    } else {
-      delete pinnedByAccount[account];
-    }
+    localPins = clean;
+    localPinsDirty = true;
     recomputePinnedSnapshot();
-    invoke('set_pinned_chats', { account, chats: clean }).catch(() => {});
+    invoke('set_pinned_chats', { chats: clean }).catch(() => {});
   };
 
   const pinThread = (threadId) => {
-    const account = currentPinnedAccount();
-    if (!account || !THREAD_ID_RE.test(threadId)) return false;
-    const cur = getAccountPins(account);
+    if (!currentPinnedAccount() || !THREAD_ID_RE.test(threadId)) return false;
+    const cur = localPins;
     if (cur.hidden.includes(threadId) && serverPinnedIdSet.has(threadId)) {
-      persistAccountPins(account, {
+      persistLocalPins({
         pinned: cur.pinned,
         hidden: cur.hidden.filter((id) => id !== threadId),
         order: cur.order,
@@ -148,7 +148,7 @@
       return true;
     }
     if (pinnedIdSet.has(threadId) || cur.pinned.length >= MAX_PINNED_CHATS) return false;
-    persistAccountPins(account, {
+    persistLocalPins({
       pinned: [...cur.pinned, threadId],
       hidden: cur.hidden.filter((id) => id !== threadId),
       order: cur.order.length ? [...cur.order, threadId] : [],
@@ -157,9 +157,8 @@
   };
 
   const unpinThread = (threadId) => {
-    const account = currentPinnedAccount();
-    if (!account || !THREAD_ID_RE.test(threadId)) return false;
-    const cur = getAccountPins(account);
+    if (!currentPinnedAccount() || !THREAD_ID_RE.test(threadId)) return false;
+    const cur = localPins;
     const isServer = serverPinnedIdSet.has(threadId);
     const nextPinned = cur.pinned.filter((id) => id !== threadId);
     const nextHidden = isServer && !cur.hidden.includes(threadId) ? [...cur.hidden, threadId] : cur.hidden;
@@ -171,31 +170,26 @@
     ) {
       return false;
     }
-    persistAccountPins(account, { pinned: nextPinned, hidden: nextHidden, order: nextOrder });
+    persistLocalPins({ pinned: nextPinned, hidden: nextHidden, order: nextOrder });
     return true;
   };
 
   const movePinnedThread = (threadId, delta) => {
-    const account = currentPinnedAccount();
-    if (!account || !delta) return false;
+    if (!currentPinnedAccount() || !delta) return false;
     const ids = pinnedSnapshot.map((item) => item.id);
     const index = ids.indexOf(threadId);
     const target = index + delta;
     if (index < 0 || target < 0 || target >= ids.length) return false;
     const nextOrder = [...ids];
     [nextOrder[index], nextOrder[target]] = [nextOrder[target], nextOrder[index]];
-    const cur = getAccountPins(account);
-    persistAccountPins(account, { pinned: cur.pinned, hidden: cur.hidden, order: nextOrder });
+    persistLocalPins({ pinned: localPins.pinned, hidden: localPins.hidden, order: nextOrder });
     return true;
   };
 
-  function applyPinnedSettings(nextMap) {
-    if (nextMap && typeof nextMap === 'object') {
-      pinnedByAccount = normalizePinnedMap(nextMap);
-    }
-    // Always re-emit so localized tooltips update when language changes.
+  applyPinnedSettings = () => {
+    // Re-emit so localized tooltips update when language changes.
     recomputePinnedSnapshot(true);
-  }
+  };
 
   // Live reader for server-synced mobile pins (threads.threadTags bit 14).
   const isServerPinnedThread = (thread, nativeCheck) => {
@@ -213,24 +207,30 @@
   };
 
   let serverSyncStarted = false;
+  let serverSyncAttempts = 0;
   let serverSyncTimer = 0;
   const startServerPinnedSync = async () => {
-    if (serverSyncStarted || window.opener) return;
+    if (serverSyncStarted || serverSyncAttempts >= MAX_SYNC_ATTEMPTS) return;
     serverSyncStarted = true;
+    serverSyncAttempts += 1;
     try {
       await loadModules(['ReQL', 'LSDatabaseSingleton']);
       const ReQL = window.require('ReQL');
       const db = await window.require('LSDatabaseSingleton').LSDatabaseSingleton;
-      if (!db?.tables?.threads || typeof ReQL?.fromTableAscending !== 'function') return;
+      if (!db?.tables?.threads || typeof ReQL?.toArrayAsync !== 'function') return;
       let nativeIsPinned = null;
       try {
         nativeIsPinned = window.require(PINNED_UTILS_MODULE)?.isPinnedThread ?? null;
       } catch {}
       const readServerPins = async () => {
         try {
-          const all = await ReQL.toArrayAsync(ReQL.fromTableAscending(db.tables.threads));
+          const query =
+            typeof db.tables.threads.index === 'function' && typeof ReQL.fromTableDescending === 'function'
+              ? ReQL.fromTableDescending(db.tables.threads.index('lastActivityTimestampMs')).take(MAX_SERVER_PIN_SCAN)
+              : ReQL.fromTableAscending(db.tables.threads).take(MAX_SERVER_PIN_SCAN);
+          const rows = await ReQL.toArrayAsync(query);
           const found = [];
-          for (const thread of all) {
+          for (const thread of rows) {
             if (thread.folderName !== 'inbox' || int64(thread.parentThreadKey) !== 0n) continue;
             if (!isServerPinnedThread(thread, nativeIsPinned)) continue;
             const id = String(int64(thread.threadKey));
@@ -245,6 +245,8 @@
             serverPinnedThreads = found;
             serverPinnedIdSet = new Set(found.map((entry) => entry.id));
             recomputePinnedSnapshot();
+          } else if (currentPinnedAccount() !== activePinnedAccount) {
+            recomputePinnedSnapshot();
           }
         } catch {}
       };
@@ -253,22 +255,22 @@
       if (typeof table?.subscribe === 'function') {
         table.subscribe(() => {
           clearTimeout(serverSyncTimer);
-          serverSyncTimer = setTimeout(readServerPins, 300);
+          serverSyncTimer = setTimeout(readServerPins, 1000);
         });
       }
     } catch {
       serverSyncStarted = false;
+      if (serverSyncAttempts < MAX_SYNC_ATTEMPTS) {
+        setTimeout(() => startServerPinnedSync(), 1500 * 2 ** (serverSyncAttempts - 1));
+      }
     }
   };
 
-  if (!window.opener) {
-    window.addEventListener('load', () => setTimeout(() => startServerPinnedSync(), 1500));
-    setInterval(() => {
-      const account = currentPinnedAccount();
-      if (account !== activePinnedAccount) recomputePinnedSnapshot();
-      if (account && !serverSyncStarted) startServerPinnedSync();
-    }, 2000);
-  }
+  loadLocalPins();
+  window.addEventListener('load', () => {
+    recomputePinnedSnapshot();
+    setTimeout(() => startServerPinnedSync(), 1500);
+  });
 
   // Whether a MWThreadList render is the main unfiltered "All chats" inbox.
   const isNonInboxRoute = () => /^\/messages\/(archived|requests|filtered|marketplace|spam)(\/|$)/.test(location.pathname);
@@ -286,8 +288,6 @@
 
   const hasMethods = (value, names) =>
     Boolean(value && (typeof value === 'object' || typeof value === 'function') && names.every((name) => typeof value[name] === 'function'));
-
-  const keepEveryThread = () => true;
 
   const listExports = (result, args) => {
     for (const candidate of [result, ...args.slice(-2)]) {
@@ -374,7 +374,7 @@
         return { failed: true };
       }
       componentDidCatch(error) {
-        window.__fmessErrors?.push(`pinned: ${error?.message ?? error}`);
+        note('pinned', [error]);
         if (failed) return;
         failed = true;
         for (const listener of [...failureListeners]) listener();
@@ -520,29 +520,34 @@
       );
     }
 
-    function useFMessFilterPinnedThreads() {
-      const shown = useContext(ListView);
-      const ids = useSyncExternalStore(pinnedStore.subscribe, pinnedStore.getIds);
-      const broken = useSyncExternalStore(subscribeFailure, hasFailed);
-      return useMemo(
-        () =>
-          shown && !broken && ids.size
-            ? (thread) => {
-                const key = thread?.threadKey;
-                return key == null || !ids.has(String(i64.to_string(key)));
-              }
-            : keepEveryThread,
-        [shown, broken, ids],
-      );
-    }
-
     const utilsCache = new WeakMap();
     return {
       Section: FMessPinnedChats,
       utils(original) {
-        if (!original || typeof original !== 'object') return original;
+        if (!original || typeof original !== 'object' || typeof original.useFilterPinnedThreads !== 'function') {
+          return original;
+        }
         let patched = utilsCache.get(original);
         if (!patched) {
+          const originalFilterHook = original.useFilterPinnedThreads;
+          function useFMessFilterPinnedThreads(...args) {
+            const baseFilter = originalFilterHook.apply(this, args);
+            const shown = useContext(ListView);
+            const ids = useSyncExternalStore(pinnedStore.subscribe, pinnedStore.getIds);
+            const broken = useSyncExternalStore(subscribeFailure, hasFailed);
+            return useMemo(() => {
+              if (!shown || broken || !ids.size || typeof baseFilter !== 'function') return baseFilter;
+              return (thread) => {
+                if (!baseFilter(thread)) return false;
+                try {
+                  const key = thread?.threadKey;
+                  return key == null || !ids.has(String(i64.to_string(key)));
+                } catch {
+                  return true;
+                }
+              };
+            }, [baseFilter, shown, broken, ids]);
+          }
           patched = { ...original, useFilterPinnedThreads: useFMessFilterPinnedThreads };
           utilsCache.set(original, patched);
         }
@@ -557,7 +562,7 @@
     };
   }
 
-  function wrapPinnedThreadListFactory(factory) {
+  wrapPinnedThreadListFactory = function wrapPinnedThreadListFactory(factory) {
     return sameArity(function (...args) {
       const req = args[1];
       const load = args[3];
@@ -566,7 +571,7 @@
       try {
         parts = createPinnedParts(load);
       } catch (error) {
-        window.__fmessErrors?.push(`pinned: ${error?.message ?? error}`);
+        note('pinned', [error]);
       }
       args[1] = sameArity(function (...names) {
         if (parts && names[0] === PINNED_SECTION_SLOT) return parts.Section;
@@ -583,11 +588,11 @@
         const exports = parts && listExports(result, args);
         if (parts && exports) exports.default = parts.wrapList(exports.default);
       } catch (error) {
-        window.__fmessErrors?.push(`pinned: ${error?.message ?? error}`);
+        note('pinned', [error]);
       }
       return result;
     }, factory);
-  }
+  };
 
   // Native thread-row menu injection (works for both ⋯ button clicks and
   // right-click via 10-contextmenu.js). Messenger reuses [role="menu"] nodes
@@ -620,7 +625,7 @@
 
   const pinMenuSpecFor = (threadId) => {
     if (!currentPinnedAccount() || !THREAD_ID_RE.test(threadId)) return [];
-    const cur = getAccountPins();
+    const cur = localPins;
     const entry = pinnedSnapshot.find((item) => item.id === threadId);
     const items = [];
     if (entry) {
@@ -729,6 +734,7 @@
       event.preventDefault();
       event.stopPropagation();
       spec.run();
+      clearInjectedMenuItems();
       dismissOpenMenu();
     };
     el.addEventListener('click', activate);
@@ -748,6 +754,41 @@
         return nativeItems.length >= 2;
       })
       .at(-1) ?? null;
+
+  let activeNativeMenu = null;
+  let menuCloseObserver = null;
+  let menuCloseFrame = 0;
+  const stopMenuCloseWatch = () => {
+    if (menuCloseFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(menuCloseFrame);
+    menuCloseFrame = 0;
+    menuCloseObserver?.disconnect();
+    menuCloseObserver = null;
+    activeNativeMenu = null;
+  };
+  const clearInjectedMenuItems = (root = document) => {
+    for (const el of root.querySelectorAll(`[${PIN_ITEM_ATTR}]`)) el.remove();
+    if (root === document || root === activeNativeMenu) stopMenuCloseWatch();
+  };
+  const watchMenuClose = (menu) => {
+    if (activeNativeMenu === menu) return;
+    stopMenuCloseWatch();
+    activeNativeMenu = menu;
+    const checkClosed = () => {
+      menuCloseFrame = 0;
+      if (!activeNativeMenu) return;
+      const box = activeNativeMenu.isConnected ? activeNativeMenu.getBoundingClientRect() : null;
+      if (!box || box.width <= 0 || box.height <= 0) clearInjectedMenuItems(activeNativeMenu);
+    };
+    const scheduleCheck = () => {
+      if (menuCloseFrame) return;
+      if (typeof requestAnimationFrame === 'function') menuCloseFrame = requestAnimationFrame(checkClosed);
+      else checkClosed();
+    };
+    menuCloseObserver = new MutationObserver(scheduleCheck);
+    if (document.body) {
+      menuCloseObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'aria-hidden', 'class'] });
+    }
+  };
 
   const injectIntoNativeMenu = () => {
     if (!pendingMenu) return false;
@@ -772,6 +813,8 @@
         container.insertBefore(fragment, firstNative ?? container.firstChild);
       }
     }
+    if (specs.length) watchMenuClose(menu);
+    else stopMenuCloseWatch();
     // If a menu was already open when this click started, keep watching until
     // React either replaces it with the new menu or the watch window expires.
     if (menu !== previousMenu) stopMenuWatch();
@@ -779,9 +822,17 @@
   };
 
   const noteThreadMenuOpen = (row) => {
-    if (!onChatsPage() || isNonInboxRoute() || !currentPinnedAccount()) return;
+    if (!onChatsPage() || isNonInboxRoute() || !currentPinnedAccount()) {
+      stopMenuWatch();
+      clearInjectedMenuItems();
+      return;
+    }
     const threadId = threadIdFromRow(row);
-    if (!threadId) return;
+    if (!threadId) {
+      stopMenuWatch();
+      clearInjectedMenuItems();
+      return;
+    }
     const now = Date.now();
     if (lastNoted.id === threadId && now - lastNoted.at < 120) return;
     lastNoted = { id: threadId, at: now };
@@ -821,51 +872,77 @@
     fallbackMenu = menu;
   };
 
-  if (!window.opener) {
-    document.addEventListener(
-      'mousedown',
-      (event) => {
-        if (fallbackMenu && event.target instanceof Node && !fallbackMenu.contains(event.target)) closeFallbackMenu();
-        if (event.button !== 0 || !(event.target instanceof Element)) return;
-        const btn = event.target.closest('[role="button"][aria-haspopup="menu"]');
-        const row = btn?.closest(`[${LIST_PANE}] [role="row"], [role="navigation"] [role="grid"] [role="row"]`);
-        if (row) noteThreadMenuOpen(row);
-      },
-      { capture: true, passive: true },
-    );
-    document.addEventListener(
-      'click',
-      (event) => {
-        if (!(event.target instanceof Element)) return;
-        const btn = event.target.closest('[role="button"][aria-haspopup="menu"]');
-        const row = btn?.closest(`[${LIST_PANE}] [role="row"], [role="navigation"] [role="grid"] [role="row"]`);
-        if (row) noteThreadMenuOpen(row);
-      },
-      { capture: true, passive: true },
-    );
-    document.addEventListener(
-      'contextmenu',
-      (event) => {
-        if (!(event.target instanceof Element) || !onChatsPage()) return;
-        const fallback = event.target.closest('.fmess-pinned-fallback');
-        if (fallback) {
-          const id = fallback.getAttribute('data-fmess-thread-id');
-          if (id && !fallbackMenu) {
-            event.preventDefault();
-            openFallbackMenu(id, event.clientX, event.clientY);
-          } else {
-            closeFallbackMenu();
-          }
-          return;
+  const THREAD_ROW_SELECTOR = `[${LIST_PANE}] [role="row"], [role="navigation"] [role="grid"] [role="row"]`;
+  const handleMenuTrigger = (target) => {
+    if (!(target instanceof Element)) return;
+    const btn = target.closest('[role="button"][aria-haspopup="menu"]');
+    if (!btn) return;
+    const row = btn.closest(THREAD_ROW_SELECTOR);
+    if (row) noteThreadMenuOpen(row);
+    else {
+      stopMenuWatch();
+      clearInjectedMenuItems();
+    }
+  };
+
+  document.addEventListener(
+    'mousedown',
+    (event) => {
+      if (fallbackMenu && event.target instanceof Node && !fallbackMenu.contains(event.target)) closeFallbackMenu();
+      if (event.button !== 0 || !(event.target instanceof Element)) return;
+      handleMenuTrigger(event.target);
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    'click',
+    (event) => handleMenuTrigger(event.target),
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      if (!(event.target instanceof Element) || !onChatsPage()) return;
+      const fallback = event.target.closest('.fmess-pinned-fallback');
+      if (fallback) {
+        const id = fallback.getAttribute('data-fmess-thread-id');
+        if (id && !fallbackMenu) {
+          event.preventDefault();
+          openFallbackMenu(id, event.clientX, event.clientY);
+        } else {
+          closeFallbackMenu();
         }
-        const row = event.target.closest(`[${LIST_PANE}] [role="row"], [role="navigation"] [role="grid"] [role="row"]`);
-        if (row) noteThreadMenuOpen(row);
-      },
-      true,
-    );
-    document.addEventListener('keydown', (event) => event.key === 'Escape' && closeFallbackMenu(), { capture: true, passive: true });
-    window.addEventListener('blur', closeFallbackMenu, { passive: true });
-  }
+        return;
+      }
+      const row = event.target.closest(THREAD_ROW_SELECTOR);
+      if (row) noteThreadMenuOpen(row);
+      else {
+        stopMenuWatch();
+        clearInjectedMenuItems();
+      }
+    },
+    true,
+  );
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Escape') {
+        closeFallbackMenu();
+        clearInjectedMenuItems();
+        return;
+      }
+      if (event.key === 'Enter' || event.key === ' ') handleMenuTrigger(event.target);
+    },
+    { capture: true, passive: true },
+  );
+  window.addEventListener(
+    'blur',
+    () => {
+      closeFallbackMenu();
+      clearInjectedMenuItems();
+    },
+    { passive: true },
+  );
 
   // Scoped styles for pinned rows, badges, and injected native menu items.
   const pinnedStyle = document.createElement('style');
@@ -962,11 +1039,12 @@
       state: () => ({
         account: activePinnedAccount ?? currentPinnedAccount(),
         serverPinned: serverPinnedThreads,
-        local: getAccountPins(),
+        local: localPins,
         effective: pinnedSnapshot,
       }),
       pin: pinThread,
       unpin: unpinThread,
       move: movePinnedThread,
     };
+  }
   }

@@ -32,6 +32,7 @@
   // probes (window.__fmessListenerLog). A wheel listener that isn't passive
   // makes WebKit hold the first event of every scroll gesture until the page
   // has run it.
+  let note = () => {};
   if (window.__fmessDebug) {
     const listenerLog = (window.__fmessListenerLog = []);
     const WATCHED = new Set(['wheel', 'mousewheel', 'touchstart', 'touchmove', 'scroll']);
@@ -71,7 +72,7 @@
         return '[object]';
       }
     };
-    const note = (kind, parts) => {
+    note = (kind, parts) => {
       if (errors.length >= 200) return;
       const text = parts
         .map(show)

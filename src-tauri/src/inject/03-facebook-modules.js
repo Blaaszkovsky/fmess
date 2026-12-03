@@ -22,6 +22,11 @@
     const changed = localStorage.getItem('fmess.macCalls');
     if (changed !== null) macCalls = changed !== '0';
   } catch {}
+  let showPinnedChats = Boolean(settings.showPinnedChats);
+  try {
+    const changed = localStorage.getItem('fmess.showPinnedChats');
+    if (changed !== null) showPinnedChats = changed === '1';
+  } catch {}
   const FORCED_GATES = macCalls ? { 16078: true } : {};
   // While above zero, a media element's play() is Messenger's own sound.
   let soundPlayerCalls = 0;
@@ -131,9 +136,11 @@
       [/\w+\("isMessengerPWA"\)\(\)&&\w+\("justknobx"\)\._\("1465"\)/, '!0'],
     ],
   };
-  const FACTORY_WRAPPERS = {
-    'MWThreadList.react': (factory) => (typeof wrapPinnedThreadListFactory === 'function' ? wrapPinnedThreadListFactory(factory) : factory),
-  };
+  const FACTORY_WRAPPERS = showPinnedChats
+    ? {
+        'MWThreadList.react': (factory) => (typeof wrapPinnedThreadListFactory === 'function' ? wrapPinnedThreadListFactory(factory) : factory),
+      }
+    : {};
   const rewrittenFactories = {};
   const rewriteFactory = (name, factory) => {
     let source = factory.toString();
