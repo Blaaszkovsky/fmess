@@ -89,6 +89,19 @@ jobs:
           workspaces: './src-tauri -> target'
           key: ${{ matrix.target }}
       - run: npm ci
+      # On the ARM runner npm ci once skipped Tauri's CLI binary for the
+      # platform (an optional dependency) without failing (#84).
+      - name: Make sure Tauri's CLI binary is there
+        shell: bash
+        run: |
+          node -e "require('@tauri-apps/cli')" 2> /dev/null && exit 0
+          version=$(node -p "require('@tauri-apps/cli/package.json').version")
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-ARM64) npm install --no-save "@tauri-apps/cli-linux-arm64-gnu@$version" ;;
+            Linux-X64) npm install --no-save "@tauri-apps/cli-linux-x64-gnu@$version" ;;
+            *) npm ci ;;
+          esac
+          node -e "require('@tauri-apps/cli')"
 
       # The Apple variables are set only when their secrets are: Tauri tries to
       # sign (or notarize) as soon as a variable exists, even when it is empty.
