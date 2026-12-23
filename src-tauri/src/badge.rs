@@ -79,8 +79,8 @@ fn badge_rgba(count: i64) -> Option<Vec<u8>> {
         draw_glyph(&mut rgba, &DIGITS[count as usize], 5, 3);
     } else {
         // Cap the label at 9+ to fit the 16px taskbar overlay.
-        draw_glyph(&mut rgba, &DIGITS[9], 1, 3);
-        draw_glyph(&mut rgba, &[0b000, 0b010, 0b111, 0b010, 0b000], 8, 3);
+        draw_glyph(&mut rgba, &DIGITS[9], 2, 3);
+        draw_glyph(&mut rgba, &[0b000, 0b010, 0b111, 0b010, 0b000], 9, 3);
     }
     Some(rgba)
 }
